@@ -24,8 +24,8 @@ try {
   Assert-WidgetPluginRegistration $config.codexPath $config.version
   $link=(New-Object -ComObject WScript.Shell).CreateShortcut($config.startupShortcut)
   # Startup is an independent fallback if the scheduled action cannot run.
-  $link.TargetPath=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  $link.Arguments=Get-WidgetAgentPowerShellArguments $config.updateAgent
+  $link.TargetPath=Join-Path $env:WINDIR 'System32\conhost.exe'
+  $link.Arguments=Get-WidgetAgentHeadlessArguments $config.updateAgent
   $link.WorkingDirectory=Join-Path $env:WINDIR 'System32'
   $link.WindowStyle=7
   $link.Description='GPT Niang: Codex subscription quota widget'
