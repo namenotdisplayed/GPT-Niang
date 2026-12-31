@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
+import {spawn,execFileSync} from 'node:child_process';
 import readline from 'node:readline';
 import {createHash,randomUUID} from 'node:crypto';
 import {pluginVersion} from './metadata.mjs';
@@ -66,9 +66,29 @@ export function accountFingerprint(account) {
   return createHash('sha256').update(JSON.stringify([account.type,identity])).digest('hex');
 }
 
-// The desktop app replaces its hash-named CLI folder during updates. Resolve
-// the executable on every refresh rather than pinning the install-time path.
-export function resolveCodexExecutable(configuredPath,{env=process.env,platform=process.platform}={}) {
+const STORE_PACKAGES_KEY='HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages';
+export function listStoreCodexPackages({env=process.env}={}) {
+  try{
+    const reg=path.join(env.SystemRoot??env.SYSTEMROOT??'C:\\Windows','System32','reg.exe');
+    const run=args=>execFileSync(reg,args,{encoding:'utf8',windowsHide:true,timeout:3000,stdio:['ignore','pipe','ignore']});
+    const keys=run(['query',STORE_PACKAGES_KEY,'/f','OpenAI.Codex_','/k']).split(/\r?\n/).map(line=>line.trim()).filter(line=>/^HKEY_CURRENT_USER\\/i.test(line));
+    const packages=[];
+    for(const key of keys){
+      const name=key.slice(key.lastIndexOf('\\')+1);
+      if(!/^OpenAI\.Codex_[^\\]+$/i.test(name))continue;
+      try{
+        const output=run(['query',key,'/v','PackageRootFolder']);
+        const match=/PackageRootFolder\s+REG_(?:EXPAND_)?SZ\s+(.+)$/m.exec(output);
+        if(match?.[1]?.trim())packages.push({name,root:match[1].trim()});
+      }catch{}
+    }
+    return packages;
+  }catch{return [];}
+}
+
+// Desktop and Microsoft Store updates replace the versioned/hash-named CLI folder.
+// Resolve the executable on every refresh rather than pinning the install-time path.
+export function resolveCodexExecutable(configuredPath,{env=process.env,platform=process.platform,storePackages=listStoreCodexPackages}={}) {
   const isFile=file=>{try{return fs.statSync(file).isFile();}catch{return false;}};
   if(typeof configuredPath==='string' && isFile(configuredPath))return configuredPath;
   const executable=platform==='win32'?'codex.exe':'codex';
@@ -98,6 +118,16 @@ export function resolveCodexExecutable(configuredPath,{env=process.env,platform=
     try{for(const entry of fs.readdirSync(root,{withFileTypes:true})){if(entry.isDirectory())add(path.join(root,entry.name,executable));}}catch{}
     candidates.sort((a,b)=>b.modified-a.modified||a.file.localeCompare(b.file));
     if(candidates.length)return candidates[0].file;
+  }
+  // An explicit app root (also used by isolated tests) disables default Store discovery.
+  if(platform==='win32' && !env.GPT_NIANG_CODEX_APP){
+    let packages=[];try{packages=storePackages({env})??[];}catch{}
+    const versionOf=name=>(/^OpenAI\.Codex_(\d+(?:\.\d+)*)_/i.exec(name)?.[1]??'0').split('.').map(Number);
+    const newer=(a,b)=>{const x=versionOf(a.name),y=versionOf(b.name);for(let i=0;i<Math.max(x.length,y.length);i++){const d=(y[i]??0)-(x[i]??0);if(d)return d;}return 0;};
+    const store=packages.filter(p=>p&&typeof p.root==='string'&&typeof p.name==='string')
+      .map(p=>({...p,file:path.join(p.root,'app','resources',executable)}))
+      .filter(p=>isFile(p.file)).sort(newer);
+    if(store.length)return store[0].file;
   }
   for(const directory of (env.PATH??env.Path??'').split(platform==='win32'?';':':')){
     const trimmed=directory.trim().replace(/^"(.*)"$/,'$1');

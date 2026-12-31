@@ -28,7 +28,9 @@ function fixture(t){
 test('a valid configured CLI is preserved',t=>{
   const {root,write}=fixture(t);const configured=write('custom/codex.exe');
   write('OpenAI/Codex/bin/new/codex.exe');
-  assert.equal(resolveCodexExecutable(configured,{env:{LOCALAPPDATA:root},platform:'win32'}),configured);
+  let called=false;
+  assert.equal(resolveCodexExecutable(configured,{env:{LOCALAPPDATA:root},platform:'win32',storePackages:()=>{called=true;return [];}}),configured);
+  assert.equal(called,false);
 });
 
 test('a deleted update folder falls back to the newest installed desktop CLI',t=>{
@@ -37,23 +39,58 @@ test('a deleted update folder falls back to the newest installed desktop CLI',t=
   const latest=write('OpenAI/Codex/bin/newer/codex.exe');
   write('OpenAI/Codex/bin/incomplete/other.exe');
   const deleted=path.join(root,'OpenAI/Codex/bin/deleted/codex.exe');
-  assert.equal(resolveCodexExecutable(deleted,{env:{LOCALAPPDATA:root,PATH:path.join(root,'deleted')},platform:'win32'}),latest);
+  assert.equal(resolveCodexExecutable(deleted,{env:{LOCALAPPDATA:root,PATH:path.join(root,'deleted')},platform:'win32',storePackages:()=>[]}),latest);
 });
 
 test('the next refresh discovers another app update without restarting the worker',t=>{
   const {root,write}=fixture(t);const old=write('OpenAI/Codex/bin/old/codex.exe',60000);
   const env={LOCALAPPDATA:root};const deleted=path.join(root,'removed/codex.exe');
-  assert.equal(resolveCodexExecutable(deleted,{env,platform:'win32'}),old);
+  assert.equal(resolveCodexExecutable(deleted,{env,platform:'win32',storePackages:()=>[]}),old);
   fs.unlinkSync(old);const next=write('OpenAI/Codex/bin/next/codex.exe');
-  assert.equal(resolveCodexExecutable(deleted,{env,platform:'win32'}),next);
+  assert.equal(resolveCodexExecutable(deleted,{env,platform:'win32',storePackages:()=>[]}),next);
+});
+
+test('Windows falls back to the newest Microsoft Store Codex package by numeric version',t=>{
+  const {root,write}=fixture(t);
+  write('WindowsApps/OpenAI.Codex_26.1.0.0_x64__abc/app/resources/codex.exe');
+  const latest=write('WindowsApps/OpenAI.Codex_26.10.0.0_x64__abc/app/resources/codex.exe');
+  const deleted=path.join(root,'WindowsApps/OpenAI.Codex_26.0.0.0_x64__abc/app/resources/codex.exe');
+  const storePackages=()=>[
+    {name:'OpenAI.Codex_26.1.0.0_x64__abc',root:path.join(root,'WindowsApps/OpenAI.Codex_26.1.0.0_x64__abc')},
+    {name:'OpenAI.Codex_26.10.0.0_x64__abc',root:path.join(root,'WindowsApps/OpenAI.Codex_26.10.0.0_x64__abc')}
+  ];
+  assert.equal(resolveCodexExecutable(deleted,{env:{LOCALAPPDATA:root},platform:'win32',storePackages}),latest);
+});
+
+test('Windows skips Store packages without codex.exe and falls back to PATH if lookup throws',t=>{
+  const {root,write}=fixture(t);
+  const valid=write('WindowsApps/OpenAI.Codex_26.2.0.0_x64__abc/app/resources/codex.exe');
+  const cli=write('path-bin/codex.exe');
+  const missing=path.join(root,'missing/codex.exe');
+  const incompletePackages=()=>[
+    {name:'OpenAI.Codex_26.9.0.0_x64__abc',root:path.join(root,'WindowsApps/OpenAI.Codex_26.9.0.0_x64__abc')},
+    {name:'OpenAI.Codex_26.2.0.0_x64__abc',root:path.join(root,'WindowsApps/OpenAI.Codex_26.2.0.0_x64__abc')}
+  ];
+  assert.equal(resolveCodexExecutable(missing,{env:{LOCALAPPDATA:root,Path:path.dirname(cli)},platform:'win32',storePackages:incompletePackages}),valid);
+  assert.equal(resolveCodexExecutable(missing,{env:{LOCALAPPDATA:root,Path:path.dirname(cli)},platform:'win32',storePackages:()=>{throw new Error('reg failed');}}),cli);
+});
+
+test('an explicit GPT_NIANG_CODEX_APP disables Windows Store discovery',t=>{
+  const {root,write}=fixture(t);
+  write('WindowsApps/OpenAI.Codex_26.10.0.0_x64__abc/app/resources/codex.exe');
+  const missing=path.join(root,'missing/codex.exe');
+  let calls=0;
+  const storePackages=()=>{calls++;return [{name:'OpenAI.Codex_26.10.0.0_x64__abc',root:path.join(root,'WindowsApps/OpenAI.Codex_26.10.0.0_x64__abc')}];};
+  assert.equal(resolveCodexExecutable(missing,{env:{LOCALAPPDATA:root,GPT_NIANG_CODEX_APP:path.join(root,'absent.app')},platform:'win32',storePackages}),missing);
+  assert.equal(calls,0);
 });
 
 test('PATH is a fallback and ignores blank, missing, and directory entries',t=>{
   const {root,write}=fixture(t);const cli=write('path-bin/codex.exe');
   const missing=path.join(root,'missing/codex.exe');
-  assert.equal(resolveCodexExecutable(missing,{env:{Path:';'+path.join(root,'absent')+';"'+path.dirname(cli)+'"'},platform:'win32'}),cli);
-  assert.equal(resolveCodexExecutable(missing,{env:{},platform:'win32'}),missing);
-  assert.equal(resolveCodexExecutable(root,{env:{},platform:'win32'}),root);
+  assert.equal(resolveCodexExecutable(missing,{env:{Path:';'+path.join(root,'absent')+';"'+path.dirname(cli)+'"'},platform:'win32',storePackages:()=>[]}),cli);
+  assert.equal(resolveCodexExecutable(missing,{env:{},platform:'win32',storePackages:()=>[]}),missing);
+  assert.equal(resolveCodexExecutable(root,{env:{},platform:'win32',storePackages:()=>[]}),root);
 });
 
 
